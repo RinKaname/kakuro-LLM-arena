@@ -369,6 +369,20 @@
         </label>
       </div>
 
+      <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+        <input id="apiKeyInput" type="password" autocomplete="off" spellcheck="false"
+          placeholder="Google AI Studio API Key (optional locally with key.toml)"
+          style="flex:1; min-width:200px; background:#140b06; color:var(--text); border:1px solid #4e2d1a; border-radius:9px; padding:7px 10px; font-size:12.5px; font-family:ui-monospace,Consolas,monospace;" />
+        <button id="toggleKeyBtn" style="padding:7px 10px; font-size:12px;" title="Show / hide key">Show</button>
+        <button id="clearKeyBtn" style="padding:7px 10px; font-size:12px;" title="Clear saved key">Clear</button>
+      </div>
+      <div style="margin-top:5px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; font-size:11.5px; color:var(--muted);">
+        <label style="display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="rememberKeyChk" /> Remember key in this browser only
+        </label>
+        <span>Free key: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:#ffae42;">aistudio.google.com/apikey</a></span>
+      </div>
+
       <div class="btn-row">
         <button class="primary" id="askLlmBtn">Ask Gemma 4 to Solve</button>
         <button class="blue" id="retryLlmBtn" disabled title="Send exact broken row/column rule errors back to Gemma 4 (zero answer key!)">Send Rule Errors → Retry</button>
@@ -643,6 +657,15 @@ function parseLlmSolution(text) {
 
 async function runLlmStream(isRetry = false) {
   if (!board) return;
+  const userKey = ($('apiKeyInput').value || '').trim();
+  const useLocalProxy = hasLocalServer && (hasServerKey || Boolean(userKey));
+  if (!useLocalProxy && !userKey) {
+    $('llmSummary').innerHTML =
+      `<b style="color:#fb923c;">API key needed:</b> Paste your free <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:#ffae42;">Google AI Studio</a> key in the box above (stays strictly in your browser).`;
+    $('apiKeyInput').focus();
+    return;
+  }
+
   if (llmAbort) llmAbort.abort();
   llmAbort = new AbortController();
 
@@ -712,22 +735,67 @@ async function runLlmStream(isRetry = false) {
   }, 100);
 
   try {
-    const resp = await fetch('/api/llm/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        contents: llmHistory,
-        include_thoughts: includeThoughts,
-        temperature: 0.2,
-        max_output_tokens: 16384,
-      }),
-      signal: llmAbort.signal,
-    });
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-      throw new Error(err.error || `HTTP ${resp.status}`);
+    let resp;
+    if (useLocalProxy) {
+      resp = await fetch('/api/llm/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          api_key: userKey || undefined,
+          contents: llmHistory,
+          include_thoughts: includeThoughts,
+          temperature: 0.2,
+          max_output_tokens: 16384,
+        }),
+        signal: llmAbort.signal,
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+        throw new Error(err.error || `HTTP ${resp.status}`);
+      }
+    } else {
+      // Static hosting (Vercel / GitHub Pages): stream directly from Google AI Studio with visitor's BYOK key
+      const genCfg = { temperature: 0.2, maxOutputTokens: 16384 };
+      if (includeThoughts) genCfg.thinkingConfig = { includeThoughts: true };
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(userKey)}`;
+      resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: llmHistory, generationConfig: genCfg }),
+        signal: llmAbort.signal,
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text().catch(() => `HTTP ${resp.status}`);
+        let cleanMsg = `HTTP ${resp.status}`;
+        try {
+          const j = JSON.parse(errTxt);
+          if (j && j.error && j.error.message) cleanMsg = `HTTP ${resp.status}: ${j.error.message}`;
+        } catch (_) {
+          if (errTxt) cleanMsg = errTxt.slice(0, 300);
+        }
+        throw new Error(cleanMsg.split(userKey).join('[REDACTED]'));
+      }
     }
+
+    const handleEvent = msg => {
+      if (msg.type === 'thought') {
+        fullThought += msg.text;
+        thoughtSpan.textContent = fullThought;
+        $('cotBox').scrollTop = $('cotBox').scrollHeight;
+      } else if (msg.type === 'text') {
+        if (ansHdr.style.display === 'none') ansHdr.style.display = 'block';
+        fullAnswer += msg.text;
+        ansSpan.textContent = fullAnswer;
+        $('cotBox').scrollTop = $('cotBox').scrollHeight;
+      } else if (msg.type === 'usage') {
+        usage = msg;
+        $('cotThinkTok').textContent = String(msg.thought_tokens || 0);
+        $('cotOutTok').textContent = String(msg.output_tokens || 0);
+      } else if (msg.type === 'error') {
+        throw new Error(msg.message || 'API error');
+      }
+    };
 
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
@@ -736,27 +804,38 @@ async function runLlmStream(isRetry = false) {
       const { value, done } = await reader.read();
       if (done) break;
       buf += dec.decode(value, { stream: true });
-      const parts = buf.split('\n\n');
+      const parts = buf.split(/\r?\n\r?\n/);
       buf = parts.pop();
       for (const blk of parts) {
-        const line = blk.trim();
-        if (!line.startsWith('data:')) continue;
-        const msg = JSON.parse(line.slice(5).trim());
-        if (msg.type === 'thought') {
-          fullThought += msg.text;
-          thoughtSpan.textContent = fullThought;
-          $('cotBox').scrollTop = $('cotBox').scrollHeight;
-        } else if (msg.type === 'text') {
-          if (ansHdr.style.display === 'none') ansHdr.style.display = 'block';
-          fullAnswer += msg.text;
-          ansSpan.textContent = fullAnswer;
-          $('cotBox').scrollTop = $('cotBox').scrollHeight;
-        } else if (msg.type === 'usage') {
-          usage = msg;
-          $('cotThinkTok').textContent = String(msg.thought_tokens || 0);
-          $('cotOutTok').textContent = String(msg.output_tokens || 0);
-        } else if (msg.type === 'error') {
-          throw new Error(msg.message || 'API error');
+        for (const rawLine of blk.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payloadStr = line.slice(5).trim();
+          if (!payloadStr || payloadStr === '[DONE]') continue;
+          const msg = JSON.parse(payloadStr);
+          if (useLocalProxy) {
+            handleEvent(msg);
+          } else {
+            if (msg.error) {
+              throw new Error(msg.error.message || JSON.stringify(msg.error));
+            }
+            for (const cand of (msg.candidates || [])) {
+              const cParts = (cand.content && cand.content.parts) || [];
+              for (const p of cParts) {
+                if (!p.text) continue;
+                handleEvent({ type: p.thought ? 'thought' : 'text', text: p.text });
+              }
+            }
+            if (msg.usageMetadata) {
+              handleEvent({
+                type: 'usage',
+                prompt_tokens: msg.usageMetadata.promptTokenCount || 0,
+                thought_tokens: msg.usageMetadata.thoughtsTokenCount || 0,
+                output_tokens: msg.usageMetadata.candidatesTokenCount || 0,
+                total_tokens: msg.usageMetadata.totalTokenCount || 0,
+              });
+            }
+          }
         }
       }
     }
@@ -983,13 +1062,84 @@ document.addEventListener('keydown', e => {
   }
 });
 
+let hasLocalServer = false;
+let hasServerKey = false;
+const KEY_STORAGE = 'kakuro_arena_ai_studio_key';
+
+function updateKeyBadge() {
+  const userKey = ($('apiKeyInput').value || '').trim();
+  const badge = $('keyBadge');
+  badge.classList.remove('ok');
+  if (userKey) {
+    badge.textContent = hasLocalServer ? 'Custom API Key: Ready' : 'BYOK Key: Ready';
+    badge.classList.add('ok');
+  } else if (hasLocalServer && hasServerKey) {
+    badge.textContent = 'AI Studio Key: key.toml';
+    badge.classList.add('ok');
+  } else if (hasLocalServer) {
+    badge.textContent = 'Paste API Key or add key.toml';
+  } else {
+    badge.textContent = 'BYOK Mode · Paste AI Studio Key';
+  }
+}
+
+function saveKeyPreference() {
+  const val = ($('apiKeyInput').value || '').trim();
+  const remember = $('rememberKeyChk').checked;
+  try {
+    if (remember && val) {
+      localStorage.setItem(KEY_STORAGE, val);
+      sessionStorage.removeItem(KEY_STORAGE);
+    } else if (val) {
+      sessionStorage.setItem(KEY_STORAGE, val);
+      localStorage.removeItem(KEY_STORAGE);
+    } else {
+      localStorage.removeItem(KEY_STORAGE);
+      sessionStorage.removeItem(KEY_STORAGE);
+    }
+  } catch (_) {}
+  updateKeyBadge();
+}
+
+$('apiKeyInput').addEventListener('input', saveKeyPreference);
+$('rememberKeyChk').addEventListener('change', saveKeyPreference);
+$('toggleKeyBtn').onclick = () => {
+  const inp = $('apiKeyInput');
+  const isPwd = inp.type === 'password';
+  inp.type = isPwd ? 'text' : 'password';
+  $('toggleKeyBtn').textContent = isPwd ? 'Hide' : 'Show';
+};
+$('clearKeyBtn').onclick = () => {
+  $('apiKeyInput').value = '';
+  $('rememberKeyChk').checked = false;
+  saveKeyPreference();
+};
+
 async function init() {
   buildNumpad();
   try {
-    const h = await fetch('/api/health').then(r => r.json());
-    $('keyBadge').textContent = h.has_key ? 'AI Studio Key: Ready' : 'Missing key.toml!';
-    if (h.has_key) $('keyBadge').classList.add('ok');
+    const ls = localStorage.getItem(KEY_STORAGE);
+    const ss = sessionStorage.getItem(KEY_STORAGE);
+    if (ls) { $('apiKeyInput').value = ls; $('rememberKeyChk').checked = true; }
+    else if (ss) { $('apiKeyInput').value = ss; }
   } catch (_) {}
+  try {
+    const r = await fetch('/api/health');
+    if (r.ok) {
+      const h = await r.json();
+      hasLocalServer = Boolean(h && h.ok);
+      hasServerKey = Boolean(h && h.has_key);
+    }
+  } catch (_) {
+    hasLocalServer = false;
+    hasServerKey = false;
+  }
+  updateKeyBadge();
+  if (!hasLocalServer) {
+    $('apiKeyInput').placeholder = 'Paste your free Google AI Studio API Key (stays in your browser)';
+    $('llmSummary').innerHTML =
+      `Running in <b>Static Browser Mode (BYOK)</b>. Amadeus 1.09 MB WASM works with zero key; paste your free <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:#ffae42;">Google AI Studio key</a> above to stream Gemma 4.`;
+  }
   await wasmCall('/api/models', {});
   await loadNewPuzzle();
 }

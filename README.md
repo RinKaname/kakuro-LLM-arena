@@ -31,7 +31,9 @@ Interactive head-to-head arena comparing **Google Gemma 4 (`gemma-4-31b-it` & `g
 - **Live Streaming CoT Box**: watches `gemma-4-26b-a4b-it` and `gemma-4-31b-it` reason token-by-token (`includeThoughts: true`) with live elapsed timer and thought/output token counters.
 - **Zero-Cheat Rule Feedback Loop**: click **Send Rule Errors → Retry** to send only broken Kakuro row/column rules back to the LLM (never leaking the solution).
 - **100% Standalone**: includes the precompiled `783 KB` `amadeus_kakuro.wasm` engine and `1.09 MB` `amadeus_lagrange_kakuro_online_c2_cls.safetensors` weights — zero `pip install` or Rust build needed.
-- **Safe Local Key Proxy**: `server.py` reads your Google AI Studio key from `key.toml` server-side only (never exposed to browser JS, never committed).
+- **Safe Key Handling (Local OR Static Web / Vercel)**:
+  - **Local (`python server.py`)**: reads your Google AI Studio key from `key.toml` server-side only (never exposed to browser JS, never committed).
+  - **Online / Static Hosting (Vercel, etc. with root `web/`)**: visitors can paste their own free Google AI Studio key in the **Bring Your Own Key (BYOK)** box (stays strictly in their browser and streams directly to Google AI Studio). Amadeus 1.09 MB WASM + AC-3 + MRV work with zero key!
 
 ---
 
