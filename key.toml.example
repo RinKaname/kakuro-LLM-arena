@@ -1,0 +1,3 @@
+# Copy this file to `key.toml` and put your free Google AI Studio API key below.
+# `key.toml` is listed in .gitignore and will never be committed or sent to the browser.
+api_key = "YOUR_GOOGLE_AI_STUDIO_KEY_HERE"

@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kakuro-LLM Arena — Gemma 4 CoT vs Amadeus 1.09 MB WASM</title>
+<style>
+  :root {
+    --bg: #0c0704;
+    --panel: #150d08;
+    --panel2: #1f130c;
+    --border: #3d2415;
+    --text: #fde8cd;
+    --muted: #b08866;
+    --accent: #ff8c24;
+    --accent2: #ffb347;
+    --green: #4ade80;
+    --red: #f87171;
+    --blue: #38bdf8;
+    --purple: #c084fc;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at top, #1b0f08 0%, var(--bg) 65%);
+    color: var(--text);
+    min-height: 100vh;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 20px;
+    background: rgba(21, 13, 8, 0.92);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .brand h1 {
+    margin: 0;
+    font-size: 18px;
+    color: #ffae42;
+    text-shadow: 0 0 12px rgba(255, 140, 36, 0.45);
+  }
+  .badge {
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #24150c;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .badge.ok { color: #86efac; border-color: #14532d; background: #0a2013; }
+  .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  select, button {
+    font-family: inherit;
+    font-size: 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel2);
+    color: var(--text);
+    padding: 7px 12px;
+    cursor: pointer;
+    transition: all 0.14s ease;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); background: #2c1a10; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: linear-gradient(135deg, #d95d00, #ff8c24);
+    border-color: #ffae42;
+    color: #160a02;
+    font-weight: 700;
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.blue {
+    background: #0c2638;
+    border-color: #38bdf8;
+    color: #bae6fd;
+    font-weight: 600;
+  }
+  button.danger {
+    background: #2b1010;
+    border-color: #ef4444;
+    color: #fecaca;
+  }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(340px, 1.05fr) minmax(380px, 1.15fr);
+    gap: 18px;
+    max-width: 1460px;
+    margin: 18px auto;
+    padding: 0 18px 28px;
+  }
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px 16px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--accent2);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pill {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #26160d;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .board-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+  }
+  .meta-bar {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted);
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .board-grid {
+    display: grid;
+    gap: 3px;
+    padding: 10px;
+    border-radius: 14px;
+    background:
+      radial-gradient(rgba(255, 165, 64, 0.08) 1px, transparent 1px),
+      #100905;
+    background-size: 10px 10px;
+    border: 1px solid #4c2d19;
+    box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.85);
+  }
+  .tile {
+    width: var(--cell-sz, 50px);
+    height: var(--cell-sz, 50px);
+    border-radius: 7px;
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+  }
+  .tile.solid {
+    background: #0b0603;
+    border: 1px solid #1e120a;
+  }
+  .tile.clue {
+    background: #170e09;
+    border: 1px solid #352014;
+    overflow: hidden;
+  }
+  .tile.clue svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .clue-val {
+    position: absolute;
+    font-size: 11px;
+    font-weight: 700;
+    color: #f3c892;
+    line-height: 1;
+    padding: 1px 3px;
+    border-radius: 3px;
+  }
+  .clue-across { top: 4px; right: 4px; }
+  .clue-down { bottom: 4px; left: 4px; }
+  .clue-bad { background: rgba(239, 68, 68, 0.45); color: #fecaca; }
+  .clue-ok { background: rgba(34, 197, 94, 0.25); color: #bbf7d0; }
+
+  .tile.white {
+    background: radial-gradient(circle at 50% 42%, #241309 0%, #120905 78%);
+    border: 1px solid #472816;
+    cursor: pointer;
+    box-shadow: inset 0 0 10px rgba(0, 0, 0, 0.8);
+  }
+  .tile.white.selected { border-color: #ffae42; box-shadow: 0 0 12px rgba(255, 140, 36, 0.6); }
+  .tile.white.conflict { border-color: #ef4444; box-shadow: 0 0 12px rgba(239, 68, 68, 0.65); }
+  .tile.white.oracle-wrong { border-color: #f97316; box-shadow: 0 0 12px rgba(249, 115, 22, 0.75); }
+  .nixie-svg { width: 84%; height: 84%; display: block; }
+  .src-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+  .src-llm { background: #38bdf8; box-shadow: 0 0 6px #38bdf8; }
+  .src-amadeus { background: #4ade80; box-shadow: 0 0 6px #4ade80; }
+
+  .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+  .btn-row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 8px; }
+
+  .col { display: flex; flex-direction: column; gap: 14px; }
+  .status-box {
+    margin-top: 8px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: #100905;
+    border: 1px solid #351f13;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text);
+  }
+  .cot-box {
+    margin-top: 10px;
+    height: 310px;
+    overflow-y: auto;
+    padding: 12px;
+    border-radius: 10px;
+    background: #090503;
+    border: 1px solid #3a2214;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: #f7c98b;
+  }
+  .cot-box .ans-hdr {
+    display: block;
+    margin: 10px 0 4px;
+    padding-top: 8px;
+    border-top: 1px dashed #4a2b18;
+    color: #86efac;
+    font-weight: 700;
+  }
+  .cot-box .ans-txt { color: #dcfce7; }
+  .cot-box .err-txt { color: #fca5a5; }
+  .cot-meta {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 8px;
+  }
+  .cot-meta b { color: var(--text); }
+  table.score-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    margin-top: 6px;
+  }
+  table.score-tbl th, table.score-tbl td {
+    text-align: left;
+    padding: 6px 7px;
+    border-bottom: 1px solid #2c1a10;
+  }
+  table.score-tbl th { color: var(--muted); font-weight: 600; }
+  .win-banner {
+    display: none;
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 9px;
+    background: rgba(20, 83, 45, 0.45);
+    border: 1px solid #22c55e;
+    color: #bbf7d0;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+  }
+  .win-banner.show { display: block; }
+  .numpad { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .numpad button { min-width: 38px; padding: 6px 10px; font-weight: 700; color: #ffae42; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>Kakuro-LLM Arena</h1>
+    <span class="badge ok">Gemma 4 (31B / 26B MoE) CoT</span>
+    <span class="badge">vs Amadeus 1.09 MB Rust WASM</span>
+    <span id="keyBadge" class="badge">Checking key.toml...</span>
+  </div>
+  <div class="controls">
+    <select id="sizeSel">
+      <option value="5">5×5</option>
+      <option value="6" selected>6×6</option>
+      <option value="7">7×7</option>
+      <option value="8">8×8</option>
+      <option value="9">9×9</option>
+      <option value="10">10×10</option>
+    </select>
+    <select id="diffSel">
+      <option value="any" selected>Any Regime</option>
+      <option value="easy">Easy</option>
+      <option value="medium">Medium</option>
+      <option value="hard">Hard (Box)</option>
+    </select>
+    <button class="primary" id="newBtn">New Puzzle</button>
+  </div>
+</header>
+
+<main>
+  <section class="col">
+    <div class="card board-wrap">
+      <div id="winBanner" class="win-banner">SOLVED! Every Across &amp; Down sum and AllDifferent rule satisfied.</div>
+      <div class="meta-bar">
+        <span id="metaInfo">Loading Rust WASM engine...</span>
+        <span id="progressInfo">0 / 0 cells</span>
+      </div>
+      <div id="boardGrid" class="board-grid"></div>
+      <div class="numpad" id="numpad"></div>
+      <div class="btn-row-3" style="width:100%;">
+        <button id="checkBtn">Check Moves (Oracle)</button>
+        <button id="removeWrongBtn">Remove Wrong Cells</button>
+        <button id="clearBtn">Clear Board</button>
+      </div>
+      <div id="boardStatus" class="status-box" style="width:100%;">
+        Click <b>Ask Gemma 4 to Solve</b> on the right to watch live Chain-of-Thought, or compare head-to-head against your <b>1.09 MB</b> Amadeus WASM model!
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Head-to-Head Scoreboard <span class="pill">Same Exact Board</span></h2>
+      <div class="btn-row">
+        <button id="runAmadeus1Btn">Amadeus 1.09 MB (1-Shot)</button>
+        <button id="runAmadeusRepBtn" class="primary">Amadeus 1.09 MB (Erase&amp;Retry)</button>
+      </div>
+      <div class="btn-row">
+        <button id="runAc3Btn">Algo: Pure AC-3</button>
+        <button id="runMrvBtn">Algo: Exact MRV</button>
+      </div>
+      <table class="score-tbl">
+        <thead>
+          <tr><th>Solver</th><th>Status</th><th>Cells</th><th>Time</th><th>Tokens / Steps</th></tr>
+        </thead>
+        <tbody id="scoreBody">
+          <tr><td colspan="5" style="color:var(--muted);">Run any solver to compare on this board.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="col">
+    <div class="card">
+      <h2>Gemma 4 Live Chain-of-Thought (CoT) <span id="llmState" class="pill">Idle</span></h2>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <select id="llmModelSel" style="flex:1; min-width:210px;">
+          <option value="gemma-4-26b-a4b-it" selected>gemma-4-26b-a4b-it (26B MoE · 3.8B active · Fast)</option>
+          <option value="gemma-4-31b-it">gemma-4-31b-it (31B Dense · Free AI Studio)</option>
+        </select>
+        <label style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="thinkChk" checked /> Stream CoT
+        </label>
+        <label style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;">
+          <input type="checkbox" id="fromPartialChk" /> Keep current moves
+        </label>
+      </div>
+
+      <div class="btn-row">
+        <button class="primary" id="askLlmBtn">Ask Gemma 4 to Solve</button>
+        <button class="blue" id="retryLlmBtn" disabled title="Send exact broken row/column rule errors back to Gemma 4 (zero answer key!)">Send Rule Errors → Retry</button>
+      </div>
+      <div class="btn-row">
+        <button class="danger" id="stopLlmBtn" disabled>Stop Stream</button>
+        <button id="copyPromptBtn">Inspect / Copy Prompt</button>
+      </div>
+
+      <div class="cot-meta">
+        <span>Elapsed: <b id="cotTimer">0.0s</b></span>
+        <span>Thought tok: <b id="cotThinkTok">—</b></span>
+        <span>Out tok: <b id="cotOutTok">—</b></span>
+        <span>Turn: <b id="cotTurn">0</b></span>
+      </div>
+
+      <div id="cotBox" class="cot-box">Gemma 4's live Chain-of-Thought reasoning will stream right here...</div>
+      <div id="llmSummary" class="status-box">
+        Ready. Uses your local <code>key.toml</code> server-side (never exposed to browser JS).
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// Pure-Rust WASM Web Worker (exact same 783 KB binary as Amadeus!)
+const wasmWorker = new Worker('worker.js');
+let rpcSeq = 1;
+const rpcPending = new Map();
+wasmWorker.onmessage = ev => {
+  const { id, ok, data, error } = ev.data;
+  const p = rpcPending.get(id);
+  if (!p) return;
+  rpcPending.delete(id);
+  if (ok) p.resolve(data);
+  else p.reject(new Error(error || 'WASM error'));
+};
+function wasmCall(path, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const id = rpcSeq++;
+    rpcPending.set(id, { resolve, reject });
+    wasmWorker.postMessage({ id, path, payload });
+  });
+}
+
+// Authentic IN-14 Nixie SVG wire paths
+const NIXIE_PATHS = {
+  1: 'M 52 16 L 52 84 M 40 28 L 52 16',
+  2: 'M 28 32 C 28 16 72 16 72 34 C 72 52 30 62 28 84 L 74 84',
+  3: 'M 28 24 C 36 14 70 16 70 33 C 70 46 54 49 44 49 C 58 49 74 55 74 70 C 74 86 34 88 26 76',
+  4: 'M 64 84 L 64 16 L 26 62 L 76 62',
+  5: 'M 70 18 L 32 18 L 28 48 C 40 40 72 44 72 66 C 72 86 34 88 26 74',
+  6: 'M 66 18 C 40 20 28 42 28 64 C 28 84 72 84 72 64 C 72 46 34 46 28 62',
+  7: 'M 26 18 L 74 18 L 42 84',
+  8: 'M 50 48 C 30 48 30 18 50 18 C 70 18 70 48 50 48 C 26 48 26 84 50 84 C 74 84 74 48 50 48',
+  9: 'M 72 36 C 72 16 28 16 28 36 C 28 54 66 54 72 38 C 72 60 60 80 34 84',
+};
+function makeNixieSVG(d) {
+  if (!d) {
+    return `<svg class="nixie-svg" viewBox="0 0 100 100"><path d="${NIXIE_PATHS[8]}" fill="none" stroke="rgba(255,140,40,0.08)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  }
+  const p = NIXIE_PATHS[d];
+  return `<svg class="nixie-svg" viewBox="0 0 100 100">
+    <path d="${p}" fill="none" stroke="rgba(255,95,0,0.28)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${p}" fill="none" stroke="rgba(255,130,20,0.65)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${p}" fill="none" stroke="#ffd89b" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>`;
+}
+
+let board = null;
+let vals = [];
+let cellSource = []; // '' | 'llm' | 'amadeus'
+let oracleWrong = [];
+let selectedCell = 0;
+let llmAbort = null;
+let llmHistory = [];
+let llmTurn = 0;
+let scoreMap = {};
+
+function evaluateRules(vArr) {
+  const runBad = new Array(board.r).fill(false);
+  const runOk = new Array(board.r).fill(false);
+  const cellBad = new Array(board.m).fill(false);
+  const brokenDesc = [];
+
+  for (const rn of board.runs) {
+    const rid = rn.id;
+    const cells = [];
+    for (let i = 0; i < board.m; i++) {
+      if (board.cells[i][2] === rid || board.cells[i][3] === rid) cells.push(i);
+    }
+    const seen = new Set();
+    let sum = 0, full = true, dup = false;
+    for (const i of cells) {
+      const d = vArr[i];
+      if (!d) { full = false; continue; }
+      if (seen.has(d)) dup = true;
+      seen.add(d);
+      sum += d;
+    }
+    if (dup || (full && sum !== rn.target) || (!full && sum >= rn.target)) {
+      runBad[rid] = true;
+      for (const i of cells) cellBad[i] = true;
+      const coords = cells.map(i => `(${board.cells[i][0]},${board.cells[i][1]})=${vArr[i] || '_'}`).join(', ');
+      brokenDesc.push(`${rn.dir === 'H' ? 'Across' : 'Down'} sum=${rn.target} [${coords}]: current sum=${sum}${dup ? ', DUPLICATE DIGIT!' : ''}`);
+    } else if (full && sum === rn.target && !dup) {
+      runOk[rid] = true;
+    }
+  }
+  const allFilled = vArr.every(x => x >= 1 && x <= 9);
+  const solved = allFilled && !runBad.some(Boolean);
+  return { runBad, runOk, cellBad, solved, brokenDesc };
+}
+
+function renderScoreboard() {
+  const keys = Object.keys(scoreMap);
+  if (!keys.length) {
+    $('scoreBody').innerHTML = '<tr><td colspan="5" style="color:var(--muted);">Run any solver to compare on this board.</td></tr>';
+    return;
+  }
+  $('scoreBody').innerHTML = keys.map(k => {
+    const s = scoreMap[k];
+    const st = s.solved
+      ? '<b style="color:#86efac;">SOLVED</b>'
+      : '<b style="color:#fca5a5;">FAIL</b>';
+    return `<tr><td><b>${k}</b></td><td>${st}</td><td>${s.correct}/${board.m}</td><td>${s.time}</td><td>${s.extra}</td></tr>`;
+  }).join('');
+}
+
+function renderBoard() {
+  if (!board) return;
+  const gh = board.grid_h, gw = board.grid_w;
+  const cellSz = gh <= 6 ? 56 : gh <= 8 ? 48 : gh === 9 ? 43 : 39;
+  const grid = $('boardGrid');
+  grid.style.setProperty('--cell-sz', `${cellSz}px`);
+  grid.style.gridTemplateColumns = `repeat(${gw}, ${cellSz}px)`;
+  grid.innerHTML = '';
+
+  const whiteAt = {};
+  for (let i = 0; i < board.m; i++) whiteAt[`${board.cells[i][0]},${board.cells[i][1]}`] = i;
+  const clueAt = {};
+  for (const rn of board.runs) {
+    const k = `${rn.r},${rn.c}`;
+    if (!clueAt[k]) clueAt[k] = {};
+    if (rn.dir === 'H') clueAt[k].across = rn;
+    else clueAt[k].down = rn;
+  }
+
+  const { runBad, runOk, cellBad, solved } = evaluateRules(vals);
+  $('winBanner').classList.toggle('show', solved);
+  const filled = vals.filter(v => v > 0).length;
+  $('progressInfo').textContent = `${filled} / ${board.m} cells`;
+
+  for (let r = 0; r < gh; r++) {
+    for (let c = 0; c < gw; c++) {
+      const k = `${r},${c}`;
+      const div = document.createElement('div');
+      if (whiteAt[k] !== undefined) {
+        const ci = whiteAt[k];
+        div.className = 'tile white';
+        if (ci === selectedCell) div.classList.add('selected');
+        if (cellBad[ci]) div.classList.add('conflict');
+        if (oracleWrong[ci]) div.classList.add('oracle-wrong');
+        let dot = '';
+        if (vals[ci] > 0 && cellSource[ci] === 'llm') dot = '<span class="src-dot src-llm" title="Gemma 4"></span>';
+        else if (vals[ci] > 0 && cellSource[ci] === 'amadeus') dot = '<span class="src-dot src-amadeus" title="Amadeus WASM"></span>';
+        div.innerHTML = makeNixieSVG(vals[ci]) + dot;
+        div.title = `Cell (${r},${c})`;
+        div.onclick = () => { selectedCell = ci; renderBoard(); };
+      } else if (clueAt[k]) {
+        const cl = clueAt[k];
+        div.className = 'tile clue';
+        div.innerHTML = `<svg viewBox="0 0 100 100" preserveAspectRatio="none"><line x1="0" y1="0" x2="100" y2="100" stroke="#452817" stroke-width="2.5"/></svg>`;
+        if (cl.across) {
+          const sp = document.createElement('span');
+          sp.className = 'clue-val clue-across' + (runBad[cl.across.id] ? ' clue-bad' : runOk[cl.across.id] ? ' clue-ok' : '');
+          sp.textContent = cl.across.target;
+          div.appendChild(sp);
+        }
+        if (cl.down) {
+          const sp = document.createElement('span');
+          sp.className = 'clue-val clue-down' + (runBad[cl.down.id] ? ' clue-bad' : runOk[cl.down.id] ? ' clue-ok' : '');
+          sp.textContent = cl.down.target;
+          div.appendChild(sp);
+        }
+      } else {
+        div.className = 'tile solid';
+      }
+      grid.appendChild(div);
+    }
+  }
+}
+
+function buildKakuroPrompt(includeFixed) {
+  const runsByDir = { H: [], V: [] };
+  for (const rn of board.runs) {
+    const cells = [];
+    for (let i = 0; i < board.m; i++) {
+      if (board.cells[i][2] === rn.id || board.cells[i][3] === rn.id) {
+        cells.push(`(${board.cells[i][0]},${board.cells[i][1]})`);
+      }
+    }
+    runsByDir[rn.dir].push(`- ${rn.dir === 'H' ? 'Across' : 'Down'} sum=${rn.target} (len=${rn.len}): ${cells.join(' + ')}`);
+  }
+  const fixedLines = [];
+  if (includeFixed) {
+    for (let i = 0; i < board.m; i++) {
+      if (vals[i] > 0) fixedLines.push(`(${board.cells[i][0]},${board.cells[i][1]})=${vals[i]}`);
+    }
+  }
+  const allCoords = board.cells.map(c => `"${c[0]},${c[1]}"`).join(', ');
+  return [
+    `Solve this ${board.grid_h}x${board.grid_w} Kakuro puzzle (${board.m} white cells).`,
+    `Rules:`,
+    `1. Put a single integer 1..9 in every white cell (row,col).`,
+    `2. Every Across and Down run must sum to its exact target.`,
+    `3. No digit may repeat within the same Across or Down run.`,
+    ``,
+    `ACROSS RUNS:`,
+    ...runsByDir.H,
+    ``,
+    `DOWN RUNS:`,
+    ...runsByDir.V,
+    ...(fixedLines.length ? ['', `ALREADY FIXED CELLS (keep these exact digits): ${fixedLines.join(', ')}`] : []),
+    ``,
+    `After your reasoning, output ONLY ONE final JSON object inside \`\`\`json ... \`\`\` mapping every cell "r,c" to its integer 1..9:`,
+    `Keys required (${board.m} total): ${allCoords}`,
+  ].join('\n');
+}
+
+function parseLlmSolution(text) {
+  const out = vals.slice();
+  let matched = 0;
+  // 1. Prefer fenced ```json ... ``` block (take the LAST one in the output)
+  const blocks = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+  const candidates = blocks.length ? [blocks[blocks.length - 1][1], text] : [text];
+
+  for (const cand of candidates) {
+    const firstBrace = cand.indexOf('{');
+    const lastBrace = cand.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        const obj = JSON.parse(cand.slice(firstBrace, lastBrace + 1));
+        for (let i = 0; i < board.m; i++) {
+          const r = board.cells[i][0], c = board.cells[i][1];
+          const raw = obj[`${r},${c}`] ?? obj[`(${r},${c})`] ?? obj[`${r}, ${c}`] ?? obj[`(${r}, ${c})`];
+          const n = parseInt(raw, 10);
+          if (n >= 1 && n <= 9) {
+            out[i] = n;
+            matched++;
+          }
+        }
+        if (matched > 0) return { preds: out, matched };
+      } catch (_) {}
+    }
+  }
+  // 2. Regex fallback for "(r,c)=d" or "\"r,c\": d"
+  for (let i = 0; i < board.m; i++) {
+    const r = board.cells[i][0], c = board.cells[i][1];
+    const re = new RegExp(`(?:"|'|\\()?\\b${r}\\s*,\\s*${c}\\b(?:"|'|\\))?\\s*[:=]\\s*([1-9])`, 'g');
+    let m, lastVal = 0;
+    while ((m = re.exec(text)) !== null) lastVal = parseInt(m[1], 10);
+    if (lastVal >= 1 && lastVal <= 9) {
+      out[i] = lastVal;
+      matched++;
+    }
+  }
+  return { preds: out, matched };
+}
+
+async function runLlmStream(isRetry = false) {
+  if (!board) return;
+  if (llmAbort) llmAbort.abort();
+  llmAbort = new AbortController();
+
+  const model = $('llmModelSel').value;
+  const includeThoughts = $('thinkChk').checked;
+  const keepPartial = $('fromPartialChk').checked;
+
+  if (!isRetry) {
+    llmHistory = [{ role: 'user', parts: [{ text: buildKakuroPrompt(keepPartial) }] }];
+    llmTurn = 1;
+    if (!keepPartial) {
+      vals.fill(0);
+      cellSource.fill('');
+      oracleWrong.fill(false);
+      renderBoard();
+    }
+  } else {
+    const ev = evaluateRules(vals);
+    if (ev.solved) return;
+    // Erase broken cells on board (pure rule check — zero answer key!)
+    const keptStr = [];
+    for (let i = 0; i < board.m; i++) {
+      if (ev.cellBad[i]) {
+        vals[i] = 0;
+        cellSource[i] = '';
+      } else if (vals[i] > 0) {
+        keptStr.push(`(${board.cells[i][0]},${board.cells[i][1]})=${vals[i]}`);
+      }
+    }
+    oracleWrong.fill(false);
+    renderBoard();
+    llmTurn++;
+    const feedback = [
+      `Your previous answer violated these Kakuro rules:`,
+      ...ev.brokenDesc.slice(0, 14),
+      ``,
+      `Cells whose intersecting runs were valid (you may keep or revise if needed): ${keptStr.join(', ') || 'none'}`,
+      `Fix the broken runs and output the complete corrected JSON object mapping all ${board.m} cells "r,c" to 1..9 inside \`\`\`json ... \`\`\`.`,
+    ].join('\n');
+    llmHistory.push({ role: 'user', parts: [{ text: feedback }] });
+  }
+
+  $('askLlmBtn').disabled = true;
+  $('retryLlmBtn').disabled = true;
+  $('stopLlmBtn').disabled = false;
+  $('llmState').textContent = `Streaming ${model}...`;
+  $('cotTurn').textContent = String(llmTurn);
+  $('cotThinkTok').textContent = '…';
+  $('cotOutTok').textContent = '…';
+  $('cotBox').innerHTML = '';
+
+  const thoughtSpan = document.createElement('span');
+  const ansHdr = document.createElement('span');
+  ansHdr.className = 'ans-hdr';
+  ansHdr.style.display = 'none';
+  ansHdr.textContent = '--- FINAL ANSWER ---';
+  const ansSpan = document.createElement('span');
+  ansSpan.className = 'ans-txt';
+  $('cotBox').append(thoughtSpan, ansHdr, ansSpan);
+
+  let fullThought = '';
+  let fullAnswer = '';
+  let usage = null;
+  const t0 = performance.now();
+  const timerId = setInterval(() => {
+    $('cotTimer').textContent = `${((performance.now() - t0) / 1000).toFixed(1)}s`;
+  }, 100);
+
+  try {
+    const resp = await fetch('/api/llm/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        contents: llmHistory,
+        include_thoughts: includeThoughts,
+        temperature: 0.2,
+        max_output_tokens: 16384,
+      }),
+      signal: llmAbort.signal,
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+      throw new Error(err.error || `HTTP ${resp.status}`);
+    }
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const blk of parts) {
+        const line = blk.trim();
+        if (!line.startsWith('data:')) continue;
+        const msg = JSON.parse(line.slice(5).trim());
+        if (msg.type === 'thought') {
+          fullThought += msg.text;
+          thoughtSpan.textContent = fullThought;
+          $('cotBox').scrollTop = $('cotBox').scrollHeight;
+        } else if (msg.type === 'text') {
+          if (ansHdr.style.display === 'none') ansHdr.style.display = 'block';
+          fullAnswer += msg.text;
+          ansSpan.textContent = fullAnswer;
+          $('cotBox').scrollTop = $('cotBox').scrollHeight;
+        } else if (msg.type === 'usage') {
+          usage = msg;
+          $('cotThinkTok').textContent = String(msg.thought_tokens || 0);
+          $('cotOutTok').textContent = String(msg.output_tokens || 0);
+        } else if (msg.type === 'error') {
+          throw new Error(msg.message || 'API error');
+        }
+      }
+    }
+
+    const dtSec = (performance.now() - t0) / 1000;
+    $('cotTimer').textContent = `${dtSec.toFixed(2)}s`;
+    llmHistory.push({ role: 'model', parts: [{ text: fullAnswer || fullThought }] });
+
+    const { preds, matched } = parseLlmSolution(fullAnswer || fullThought);
+    for (let i = 0; i < board.m; i++) {
+      if (preds[i] > 0) {
+        vals[i] = preds[i];
+        cellSource[i] = 'llm';
+      }
+    }
+    oracleWrong.fill(false);
+    const ev = evaluateRules(vals);
+    let correct = 0;
+    for (let i = 0; i < board.m; i++) if (vals[i] === board.cells[i][4]) correct++;
+
+    const tokStr = usage ? `${usage.thought_tokens || 0}t + ${usage.output_tokens || 0}o` : `${fullAnswer.length} chars`;
+    scoreMap[`${model} (T${llmTurn})`] = {
+      solved: ev.solved,
+      correct,
+      time: `${dtSec.toFixed(2)}s`,
+      extra: tokStr,
+    };
+    renderBoard();
+    renderScoreboard();
+
+    $('llmState').textContent = ev.solved ? 'SOLVED!' : 'STALLED';
+    $('llmSummary').innerHTML =
+      `<b>${model}</b> (Turn ${llmTurn}) → ` +
+      (ev.solved
+        ? `<b style="color:#86efac;">SOLVED!</b>`
+        : `<b style="color:#fca5a5;">STALLED</b> (${ev.brokenDesc.length} broken runs)`) +
+      `<br>Parsed: <b>${matched}/${board.m}</b> · Exact correct: <b>${correct}/${board.m}</b> · Time: <b>${dtSec.toFixed(2)}s</b>` +
+      (usage ? ` · Tokens: <b>${usage.thought_tokens} think + ${usage.output_tokens} out</b>` : '');
+    $('retryLlmBtn').disabled = ev.solved;
+  } catch (err) {
+    const isAbort = err && err.name === 'AbortError';
+    $('llmState').textContent = isAbort ? 'Stopped' : 'Error';
+    const sp = document.createElement('div');
+    sp.className = 'err-txt';
+    sp.textContent = isAbort ? '\n[Stream stopped by user]' : `\n[Error] ${err.message}`;
+    $('cotBox').appendChild(sp);
+    $('llmSummary').innerHTML = `<b style="color:#fca5a5;">${isAbort ? 'Stopped.' : err.message}</b>`;
+  } finally {
+    clearInterval(timerId);
+    $('askLlmBtn').disabled = false;
+    $('stopLlmBtn').disabled = true;
+    llmAbort = null;
+  }
+}
+
+async function runAmadeus(mode) {
+  if (!board) return;
+  const payload = {
+    grid_h: board.grid_h, grid_w: board.grid_w,
+    h_run: board.cells.map(c => c[2]), v_run: board.cells.map(c => c[3]),
+    rt: board.runs.map(r => r.target), rl: board.runs.map(r => r.len),
+    fixed: new Array(board.m).fill(0), from_blank: 1,
+    model: 'online_c2_cls', mode,
+  };
+  $('boardStatus').textContent = `Running Amadeus 1.09 MB (${mode}) in Rust WASM...`;
+  const data = await wasmCall('/api/solve', payload);
+  for (let i = 0; i < board.m; i++) {
+    vals[i] = data.preds[i];
+    cellSource[i] = 'amadeus';
+  }
+  oracleWrong.fill(false);
+  let correct = 0;
+  for (let i = 0; i < board.m; i++) if (vals[i] === board.cells[i][4]) correct++;
+  const label = mode === 'repair' ? 'Amadeus 1.09MB (Erase&Retry)' : 'Amadeus 1.09MB (1-Shot)';
+  scoreMap[label] = {
+    solved: data.solved,
+    correct,
+    time: `${data.ms.toFixed(1)} ms`,
+    extra: mode === 'repair' ? `T${data.rounds_used}, K=${data.used_steps}` : `K=${data.used_steps}`,
+  };
+  renderBoard();
+  renderScoreboard();
+  $('boardStatus').innerHTML =
+    `<b>${label}</b> → ` +
+    (data.solved ? `<b style="color:#86efac;">SOLVED!</b>` : `<b style="color:#fca5a5;">STALLED</b>`) +
+    ` · Correct: <b>${correct}/${board.m}</b> · Latency: <b>${data.ms.toFixed(1)} ms</b>`;
+}
+
+async function runAlgo(algo) {
+  if (!board) return;
+  const payload = {
+    grid_h: board.grid_h, grid_w: board.grid_w,
+    h_run: board.cells.map(c => c[2]), v_run: board.cells.map(c => c[3]),
+    rt: board.runs.map(r => r.target), rl: board.runs.map(r => r.len),
+    fixed: new Array(board.m).fill(0), from_blank: 1, algo,
+  };
+  const data = await wasmCall('/api/algo', payload);
+  let correct = 0;
+  for (let i = 0; i < board.m; i++) {
+    vals[i] = data.preds[i];
+    cellSource[i] = '';
+    if (vals[i] === board.cells[i][4]) correct++;
+  }
+  oracleWrong.fill(false);
+  scoreMap[algo === 'ac3' ? 'Algo: Pure AC-3' : 'Algo: Exact MRV'] = {
+    solved: data.solved,
+    correct,
+    time: `${data.ms.toFixed(2)} ms`,
+    extra: algo === 'ac3' ? `${data.passes} passes` : `${data.nodes} nodes, ${data.backtracks} bt`,
+  };
+  renderBoard();
+  renderScoreboard();
+}
+
+async function loadNewPuzzle() {
+  if (llmAbort) llmAbort.abort();
+  $('newBtn').disabled = true;
+  const size = parseInt($('sizeSel').value, 10);
+  const diff = $('diffSel').value;
+  try {
+    board = await wasmCall('/api/new', { size, diff });
+    vals = new Array(board.m).fill(0);
+    cellSource = new Array(board.m).fill('');
+    oracleWrong = new Array(board.m).fill(false);
+    selectedCell = 0;
+    llmHistory = [];
+    llmTurn = 0;
+    scoreMap = {};
+    $('retryLlmBtn').disabled = true;
+    $('cotTurn').textContent = '0';
+    $('cotTimer').textContent = '0.0s';
+    $('cotThinkTok').textContent = '—';
+    $('cotOutTok').textContent = '—';
+    $('llmState').textContent = 'Idle';
+    $('cotBox').textContent = "Gemma 4's live Chain-of-Thought reasoning will stream right here...";
+    $('metaInfo').textContent = `${board.difficulty.toUpperCase()} (AC-3: ${board.ac3_passes}p) · ${board.grid_h}×${board.grid_w} · ${board.m} cells · ${board.r} runs · gen ${board.gen_ms.toFixed(1)} ms`;
+    renderBoard();
+    renderScoreboard();
+  } finally {
+    $('newBtn').disabled = false;
+  }
+}
+
+function buildNumpad() {
+  const pad = $('numpad');
+  for (let d = 1; d <= 9; d++) {
+    const b = document.createElement('button');
+    b.textContent = String(d);
+    b.onclick = () => {
+      if (!board || selectedCell < 0) return;
+      vals[selectedCell] = d;
+      cellSource[selectedCell] = '';
+      oracleWrong[selectedCell] = false;
+      renderBoard();
+    };
+    pad.appendChild(b);
+  }
+  const clr = document.createElement('button');
+  clr.textContent = '0';
+  clr.title = 'Clear selected cell';
+  clr.onclick = () => {
+    if (!board || selectedCell < 0) return;
+    vals[selectedCell] = 0;
+    cellSource[selectedCell] = '';
+    oracleWrong[selectedCell] = false;
+    renderBoard();
+  };
+  pad.appendChild(clr);
+}
+
+$('newBtn').onclick = loadNewPuzzle;
+$('askLlmBtn').onclick = () => runLlmStream(false);
+$('retryLlmBtn').onclick = () => runLlmStream(true);
+$('stopLlmBtn').onclick = () => { if (llmAbort) llmAbort.abort(); };
+$('copyPromptBtn').onclick = async () => {
+  if (!board) return;
+  const p = buildKakuroPrompt($('fromPartialChk').checked);
+  $('cotBox').textContent = p;
+  try { await navigator.clipboard.writeText(p); $('llmSummary').textContent = 'Copied structured Kakuro prompt to clipboard & displayed above.'; } catch (_) {}
+};
+$('runAmadeus1Btn').onclick = () => runAmadeus('oneshot');
+$('runAmadeusRepBtn').onclick = () => runAmadeus('repair');
+$('runAc3Btn').onclick = () => runAlgo('ac3');
+$('runMrvBtn').onclick = () => runAlgo('mrv');
+$('checkBtn').onclick = () => {
+  if (!board) return;
+  oracleWrong.fill(false);
+  let placed = 0, wrong = 0;
+  for (let i = 0; i < board.m; i++) {
+    if (vals[i] > 0) {
+      placed++;
+      if (vals[i] !== board.cells[i][4]) { oracleWrong[i] = true; wrong++; }
+    }
+  }
+  $('boardStatus').innerHTML = wrong === 0
+    ? `<b style="color:#86efac;">All ${placed}/${board.m} placed cells are 100% CORRECT!</b>`
+    : `<b style="color:#fb923c;">${wrong} of ${placed} placed cells are WRONG</b> (orange border).`;
+  renderBoard();
+};
+$('removeWrongBtn').onclick = () => {
+  if (!board) return;
+  let rem = 0, kept = 0;
+  for (let i = 0; i < board.m; i++) {
+    if (vals[i] > 0) {
+      if (vals[i] !== board.cells[i][4]) { vals[i] = 0; cellSource[i] = ''; rem++; }
+      else kept++;
+    }
+  }
+  oracleWrong.fill(false);
+  $('boardStatus').innerHTML = `<b style="color:#fb923c;">Removed ${rem} wrong cells</b> — kept <b style="color:#86efac;">${kept}/${board.m}</b> correct.`;
+  renderBoard();
+};
+$('clearBtn').onclick = () => {
+  if (!board) return;
+  vals.fill(0); cellSource.fill(''); oracleWrong.fill(false);
+  renderBoard();
+};
+document.addEventListener('keydown', e => {
+  if (!board || e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
+  if (e.key >= '1' && e.key <= '9') {
+    vals[selectedCell] = parseInt(e.key, 10); cellSource[selectedCell] = ''; oracleWrong[selectedCell] = false; renderBoard();
+  } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
+    vals[selectedCell] = 0; cellSource[selectedCell] = ''; oracleWrong[selectedCell] = false; renderBoard();
+  }
+});
+
+async function init() {
+  buildNumpad();
+  try {
+    const h = await fetch('/api/health').then(r => r.json());
+    $('keyBadge').textContent = h.has_key ? 'AI Studio Key: Ready' : 'Missing key.toml!';
+    if (h.has_key) $('keyBadge').classList.add('ok');
+  } catch (_) {}
+  await wasmCall('/api/models', {});
+  await loadNewPuzzle();
+}
+init();
+</script>
+</body>
+</html>
