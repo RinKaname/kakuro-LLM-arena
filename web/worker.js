@@ -9,43 +9,50 @@ const MODEL_CATALOG = [
     beta_max: 1.0,
     tt_eprop: true,
   },
-  {
-    id: 'v2_eprop_8k',
-    label: '100% Zero-Backprop e-prop (v2_eprop_8k · 1.09 MB)',
-    file: 'models/amadeus_lagrange_kakuro_v2_eprop_8k.safetensors',
-    beta_max: 1.0,
-    tt_eprop: true,
-  },
-  {
-    id: 'v2_bptt_8k',
-    label: 'Exact 16-Step BPTT Reference (v2_bptt_8k · 1.09 MB)',
-    file: 'models/amadeus_lagrange_kakuro_v2_bptt_8k.safetensors',
-    beta_max: 1.0,
-    tt_eprop: true,
-  },
-  {
-    id: 'gdn2_b20',
-    label: 'ZeroBP Gated DeltaNet-2 (b=2.0 reflect, 2.4k abl · 1.12 MB)',
-    file: 'models/amadeus_lagrange_kakuro_gdn2_b20.safetensors',
-    beta_max: 2.0,
-    tt_eprop: false,
-  },
 ];
 
 let wasm = null;
+let wasmPromise = null;
 let loadedModels = new Set();
 let loadingPromises = new Map();
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+async function fetchWithRetry(url, attempts = 4) {
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const reqUrl = i === 0 ? url : `${url}${sep}r=${i}_${Date.now()}`;
+      const resp = await fetch(reqUrl, { cache: i === 0 ? 'default' : 'no-store' });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status} fetching ${url}`);
+      return await resp.arrayBuffer();
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < attempts) {
+        await new Promise(r => setTimeout(r, 350 * (i + 1)));
+      }
+    }
+  }
+  throw lastErr || new Error(`Failed to fetch ${url}`);
+}
+
 async function ensureWasm() {
   if (wasm) return wasm;
-  const resp = await fetch('amadeus_kakuro.wasm?v=2');
-  const buf = await resp.arrayBuffer();
-  const { instance } = await WebAssembly.instantiate(buf, {});
-  wasm = instance.exports;
-  wasm.wasm_init();
-  return wasm;
+  if (wasmPromise) return wasmPromise;
+  wasmPromise = (async () => {
+    const buf = await fetchWithRetry('amadeus_kakuro.wasm?v=3', 4);
+    const { instance } = await WebAssembly.instantiate(buf, {});
+    wasm = instance.exports;
+    wasm.wasm_init();
+    return wasm;
+  })();
+  try {
+    return await wasmPromise;
+  } catch (err) {
+    wasmPromise = null;
+    throw err;
+  }
 }
 
 function writeBytes(u8) {
@@ -61,9 +68,8 @@ async function ensureModelLoaded(modelId) {
 
   const p = (async () => {
     await ensureWasm();
-    const resp = await fetch(entry.file);
-    if (!resp.ok) throw new Error(`Failed to fetch ${entry.file}: HTTP ${resp.status}`);
-    const bytes = new Uint8Array(await resp.arrayBuffer());
+    const buf = await fetchWithRetry(entry.file, 4);
+    const bytes = new Uint8Array(buf);
     const idBytes = enc.encode(entry.id);
     const idPtr = writeBytes(idBytes);
     const bPtr = writeBytes(bytes);

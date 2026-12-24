@@ -411,7 +411,7 @@
 const $ = id => document.getElementById(id);
 
 // Pure-Rust WASM Web Worker (exact same 783 KB binary as Amadeus!)
-const wasmWorker = new Worker('worker.js');
+const wasmWorker = new Worker('worker.js?v=3');
 let rpcSeq = 1;
 const rpcPending = new Map();
 wasmWorker.onmessage = ev => {
@@ -421,6 +421,11 @@ wasmWorker.onmessage = ev => {
   rpcPending.delete(id);
   if (ok) p.resolve(data);
   else p.reject(new Error(error || 'WASM error'));
+};
+wasmWorker.onerror = ev => {
+  const msg = ev && ev.message ? ev.message : 'WASM worker failed to load';
+  for (const [, p] of rpcPending) p.reject(new Error(msg));
+  rpcPending.clear();
 };
 function wasmCall(path, payload = {}) {
   return new Promise((resolve, reject) => {
@@ -901,7 +906,13 @@ async function runAmadeus(mode) {
     model: 'online_c2_cls', mode,
   };
   $('boardStatus').textContent = `Running Amadeus 1.09 MB (${mode}) in Rust WASM...`;
-  const data = await wasmCall('/api/solve', payload);
+  let data;
+  try {
+    data = await wasmCall('/api/solve', payload);
+  } catch (err) {
+    $('boardStatus').innerHTML = `<b style="color:#fca5a5;">Amadeus model error:</b> ${err.message}. Click again to retry.`;
+    return;
+  }
   for (let i = 0; i < board.m; i++) {
     vals[i] = data.preds[i];
     cellSource[i] = 'amadeus';
@@ -974,6 +985,9 @@ async function loadNewPuzzle() {
     $('metaInfo').textContent = `${board.difficulty.toUpperCase()} (AC-3: ${board.ac3_passes}p) · ${board.grid_h}×${board.grid_w} · ${board.m} cells · ${board.r} runs · gen ${board.gen_ms.toFixed(1)} ms`;
     renderBoard();
     renderScoreboard();
+  } catch (err) {
+    $('metaInfo').textContent = `WASM load error: ${err.message} (click New Puzzle to retry)`;
+    $('boardStatus').innerHTML = `<b style="color:#fca5a5;">Failed to load Rust WASM engine:</b> ${err.message}. Click <b>New Puzzle</b> or refresh to retry.`;
   } finally {
     $('newBtn').disabled = false;
   }
@@ -1140,8 +1154,12 @@ async function init() {
     $('llmSummary').innerHTML =
       `Running in <b>Static Browser Mode (BYOK)</b>. Amadeus 1.09 MB WASM works with zero key; paste your free <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:#ffae42;">Google AI Studio key</a> above to stream Gemma 4.`;
   }
-  await wasmCall('/api/models', {});
+  // Load the puzzle immediately (only needs amadeus_kakuro.wasm),
+  // and preload the 1.09 MB neural weights in the background so a slow/blipped weights fetch never blocks the board!
   await loadNewPuzzle();
+  wasmCall('/api/models', {}).catch(err => {
+    console.warn('Background model preload failed (will retry when Amadeus is clicked):', err);
+  });
 }
 init();
 </script>
